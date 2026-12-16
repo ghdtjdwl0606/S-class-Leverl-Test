@@ -1,0 +1,6 @@
+{
+  "name": "채점노트",
+  "description": "엑셀 문항 복사·붙여넣기 자동 등록, 답안 자동 채점 및 세부항목 성취도 그래프 성적표 생성 웹앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
