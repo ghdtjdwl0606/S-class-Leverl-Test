@@ -13,6 +13,12 @@ export const PDF_BASE_FONT_PT = 10.5;
 export const PDF_MIN_FONT_PT = 9.0;
 export const PDF_MIN_SINGLE_PAGE_SCALE = PDF_MIN_FONT_PT / PDF_BASE_FONT_PT; // ~0.8571
 
+export interface CapturedReportPage {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
 async function captureElementAsPng(element: HTMLElement): Promise<string> {
   const options = {
     pixelRatio: 2,
@@ -33,12 +39,10 @@ async function captureElementAsPng(element: HTMLElement): Promise<string> {
   }
 }
 
-export async function exportReportPagesToPdf(params: {
-  pageElements: HTMLElement[];
-  filename: string;
-}): Promise<void> {
-  const { pageElements, filename } = params;
-  if (pageElements.length === 0) return;
+export async function captureReportPages(
+  pageElements: HTMLElement[]
+): Promise<CapturedReportPage[]> {
+  if (pageElements.length === 0) return [];
 
   if (document.fonts?.ready) {
     try {
@@ -53,6 +57,24 @@ export async function exportReportPagesToPdf(params: {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
   );
 
+  const captured: CapturedReportPage[] = [];
+  for (const el of pageElements) {
+    const dataUrl = await captureElementAsPng(el);
+    captured.push({
+      dataUrl,
+      width: el.offsetWidth || A4_WIDTH_PX,
+      height: el.offsetHeight || A4_HEIGHT_PX,
+    });
+  }
+  return captured;
+}
+
+export function buildPdfFromCapturedPages(
+  pages: CapturedReportPage[],
+  filename: string
+): void {
+  if (pages.length === 0) return;
+
   const pdf = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -63,27 +85,49 @@ export async function exportReportPagesToPdf(params: {
   const pageWidthMm = pdf.internal.pageSize.getWidth(); // 210
   const pageHeightMm = pdf.internal.pageSize.getHeight(); // 297
 
-  for (let i = 0; i < pageElements.length; i++) {
-    const el = pageElements[i];
-    const dataUrl = await captureElementAsPng(el);
-
+  pages.forEach((page, i) => {
     if (i > 0) {
       pdf.addPage();
     }
 
-    const elWidth = el.offsetWidth || A4_WIDTH_PX;
-    const elHeight = el.offsetHeight || A4_HEIGHT_PX;
-    const renderedHeightMm = (elHeight / elWidth) * pageWidthMm;
+    const renderedHeightMm = (page.height / page.width) * pageWidthMm;
 
     if (renderedHeightMm <= pageHeightMm) {
-      pdf.addImage(dataUrl, 'PNG', 0, 0, pageWidthMm, renderedHeightMm, undefined, 'FAST');
+      pdf.addImage(
+        page.dataUrl,
+        'PNG',
+        0,
+        0,
+        pageWidthMm,
+        renderedHeightMm,
+        undefined,
+        'FAST'
+      );
     } else {
       // Scale proportionally to fit page height cleanly centered horizontally
       const fitWidthMm = (pageHeightMm / renderedHeightMm) * pageWidthMm;
       const offsetX = (pageWidthMm - fitWidthMm) / 2;
-      pdf.addImage(dataUrl, 'PNG', offsetX, 0, fitWidthMm, pageHeightMm, undefined, 'FAST');
+      pdf.addImage(
+        page.dataUrl,
+        'PNG',
+        offsetX,
+        0,
+        fitWidthMm,
+        pageHeightMm,
+        undefined,
+        'FAST'
+      );
     }
-  }
+  });
 
   pdf.save(filename);
+}
+
+export async function exportReportPagesToPdf(params: {
+  pageElements: HTMLElement[];
+  filename: string;
+}): Promise<void> {
+  const { pageElements, filename } = params;
+  const captured = await captureReportPages(pageElements);
+  buildPdfFromCapturedPages(captured, filename);
 }

@@ -17,7 +17,9 @@ import {
   A4_CONTENT_HEIGHT_PX,
   A4_PADDING_PX,
   A4_WIDTH_PX,
-  exportReportPagesToPdf,
+  buildPdfFromCapturedPages,
+  CapturedReportPage,
+  captureReportPages,
   PDF_MIN_SINGLE_PAGE_SCALE,
 } from '../utils/pdfExporter';
 import { DomainRadarChart, SubtopicCharts } from './SubtopicCharts';
@@ -34,6 +36,8 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   onGoToSetup,
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
+  const [printPages, setPrintPages] = useState<CapturedReportPage[]>([]);
   const [pdfFeedback, setPdfFeedback] = useState<string | null>(null);
   const [splitDiagnosticPage, setSplitDiagnosticPage] = useState(false);
 
@@ -86,8 +90,34 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
   const overallTier = getAchievementTier(submission.overallPercentage);
   const diagnostic = generateDiagnosticSummary(submission);
 
+  const getPdfFilename = () => {
+    const safeStudent = submission.studentName.replace(/[\\/:*?"<>|]/g, '_');
+    const safeExam = submission.examTitle.replace(/[\\/:*?"<>|]/g, '_');
+    return `${safeStudent}_${safeExam}_성적표.pdf`;
+  };
+
+  const resolvePdfPageElements = () => {
+    let useTwoPages = splitDiagnosticPage;
+    if (measureFullRef.current) {
+      const totalHeight = measureFullRef.current.scrollHeight;
+      const requiredScale = Math.min(1, A4_CONTENT_HEIGHT_PX / Math.max(1, totalHeight));
+      useTwoPages = requiredScale <= PDF_MIN_SINGLE_PAGE_SCALE;
+      setSplitDiagnosticPage(useTwoPages);
+    }
+
+    const pages: HTMLElement[] = [];
+    if (useTwoPages) {
+      if (pdfPage1Ref.current) pages.push(pdfPage1Ref.current);
+      if (pdfPage2Ref.current) pages.push(pdfPage2Ref.current);
+    } else if (pdfSinglePageRef.current) {
+      pages.push(pdfSinglePageRef.current);
+    }
+
+    return { pages, useTwoPages };
+  };
+
   const handleDownloadPdf = async (reasonNotice?: string) => {
-    if (isExportingPdf) return;
+    if (isExportingPdf || isPreparingPrint) return;
     setIsExportingPdf(true);
     setPdfFeedback(null);
 
@@ -96,29 +126,9 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
 
-      let useTwoPages = splitDiagnosticPage;
-      if (measureFullRef.current) {
-        const totalHeight = measureFullRef.current.scrollHeight;
-        const requiredScale = Math.min(1, A4_CONTENT_HEIGHT_PX / Math.max(1, totalHeight));
-        useTwoPages = requiredScale <= PDF_MIN_SINGLE_PAGE_SCALE;
-        setSplitDiagnosticPage(useTwoPages);
-      }
-
-      const pages: HTMLElement[] = [];
-      if (useTwoPages) {
-        if (pdfPage1Ref.current) pages.push(pdfPage1Ref.current);
-        if (pdfPage2Ref.current) pages.push(pdfPage2Ref.current);
-      } else if (pdfSinglePageRef.current) {
-        pages.push(pdfSinglePageRef.current);
-      }
-
-      const safeStudent = submission.studentName.replace(/[\\/:*?"<>|]/g, '_');
-      const safeExam = submission.examTitle.replace(/[\\/:*?"<>|]/g, '_');
-
-      await exportReportPagesToPdf({
-        pageElements: pages,
-        filename: `${safeStudent}_${safeExam}_성적표.pdf`,
-      });
+      const { pages, useTwoPages } = resolvePdfPageElements();
+      const captured = await captureReportPages(pages);
+      buildPdfFromCapturedPages(captured, getPdfFilename());
 
       setPdfFeedback(
         reasonNotice ??
@@ -134,28 +144,70 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
     }
   };
 
-  const handlePrint = () => {
-    let beforePrintFired = false;
-    const onBeforePrint = () => {
-      beforePrintFired = true;
-    };
-    window.addEventListener('beforeprint', onBeforePrint, { once: true });
+  const handlePrint = async () => {
+    if (isExportingPdf || isPreparingPrint) return;
+    setIsPreparingPrint(true);
+    setPdfFeedback(null);
 
     try {
-      window.print();
-    } catch {
-      // Blocked in sandboxed iframe
-    }
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
 
-    // If iframe blocks window.print(), seamlessly fall back to PDF download
-    setTimeout(() => {
-      window.removeEventListener('beforeprint', onBeforePrint);
-      if (!beforePrintFired) {
-        handleDownloadPdf(
-          '미리보기 환경에서 브라우저 인쇄 창이 제한되어 PDF 파일로 바로 저장했습니다.'
-        );
+      const { pages } = resolvePdfPageElements();
+      const captured = await captureReportPages(pages);
+      setPrintPages(captured);
+
+      // Wait for React to mount <img> tags and decode image data before calling window.print()
+      await Promise.all(
+        captured.map(
+          (p) =>
+            new Promise<void>((resolve) => {
+              const img = new Image();
+              img.onload = () => resolve();
+              img.onerror = () => resolve();
+              img.src = p.dataUrl;
+            })
+        )
+      );
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+
+      let beforePrintFired = false;
+      const onBeforePrint = () => {
+        beforePrintFired = true;
+      };
+      const onAfterPrint = () => {
+        setPrintPages([]);
+      };
+      window.addEventListener('beforeprint', onBeforePrint, { once: true });
+      window.addEventListener('afterprint', onAfterPrint, { once: true });
+
+      try {
+        window.print();
+      } catch {
+        // Blocked in sandboxed iframe
       }
-    }, 300);
+
+      setTimeout(() => {
+        window.removeEventListener('beforeprint', onBeforePrint);
+        if (!beforePrintFired) {
+          window.removeEventListener('afterprint', onAfterPrint);
+          setPrintPages([]);
+          buildPdfFromCapturedPages(captured, getPdfFilename());
+          setPdfFeedback(
+            '미리보기 환경에서 브라우저 인쇄 창이 제한되어 PDF 파일로 바로 저장했습니다.'
+          );
+          setTimeout(() => setPdfFeedback(null), 5000);
+        }
+      }, 300);
+    } catch {
+      setPdfFeedback('인쇄 화면 준비 중 오류가 발생했습니다. 다시 시도해 주세요.');
+      setTimeout(() => setPdfFeedback(null), 5000);
+    } finally {
+      setIsPreparingPrint(false);
+    }
   };
 
   const showDomainRadar = submission.domainStats.length >= 3;
@@ -488,16 +540,25 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
             <button
               type="button"
               onClick={handlePrint}
-              disabled={isExportingPdf}
+              disabled={isExportingPdf || isPreparingPrint}
               className="h-9 px-3.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span>성적표 인쇄</span>
+              {isPreparingPrint ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>인쇄 준비 중...</span>
+                </>
+              ) : (
+                <>
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>성적표 인쇄</span>
+                </>
+              )}
             </button>
             <button
               type="button"
               onClick={() => handleDownloadPdf()}
-              disabled={isExportingPdf}
+              disabled={isExportingPdf || isPreparingPrint}
               className="h-9 px-4 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:bg-slate-500 rounded-md inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
             >
               {isExportingPdf ? (
@@ -522,8 +583,8 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
         )}
       </div>
 
-      {/* On-screen Interactive Report Card Container */}
-      <article className="bg-white border border-slate-200 rounded-lg p-6 sm:p-10 space-y-10 print-full">
+      {/* On-screen Interactive Report Card Container (hidden when printing so A4 sheet prints identically to PDF) */}
+      <article className="bg-white border border-slate-200 rounded-lg p-6 sm:p-10 space-y-10 no-print">
         {renderReportHeader(false)}
 
         <SubtopicCharts
@@ -533,6 +594,52 @@ export const ReportCardView: React.FC<ReportCardViewProps> = ({
 
         {renderDiagnosticSection(false, false)}
       </article>
+
+      {/* Dedicated A4 Print Sheet (matches PDF 파일 저장 output identically) */}
+      <div className="print-only-sheet bg-white text-slate-900">
+        {printPages.length > 0 ? (
+          printPages.map((page, idx) => {
+            const renderedHeightMm = (page.height / page.width) * 210;
+            const imgWidthMm =
+              renderedHeightMm <= 296 ? 210 : (296 / renderedHeightMm) * 210;
+            return (
+              <div
+                key={idx}
+                className={`w-[210mm] h-[296mm] bg-white flex items-start justify-center overflow-hidden ${
+                  idx < printPages.length - 1 ? 'print-break-after' : ''
+                }`}
+              >
+                <img
+                  src={page.dataUrl}
+                  alt={`${submission.studentName} 성적표 ${idx + 1}페이지`}
+                  style={{ width: `${imgWidthMm}mm`, height: 'auto' }}
+                />
+              </div>
+            );
+          })
+        ) : (
+          <div
+            className="bg-white text-slate-900 mx-auto"
+            style={{ width: `${A4_WIDTH_PX}px`, padding: `${A4_PADDING_PX}px`, fontSize: '14px' }}
+          >
+            <div className="space-y-6">
+              {renderReportHeader(true)}
+              <SubtopicCharts
+                subtopicStats={submission.subtopicStats}
+                domainStats={submission.domainStats}
+                forPdf
+              />
+              {splitDiagnosticPage ? (
+                <div className="print-break-before">
+                  {renderDiagnosticSection(false, true)}
+                </div>
+              ) : (
+                renderDiagnosticSection(true, true)
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Offscreen A4 Print/PDF Measurement & Capture Containers (fixed 794px A4 width, 14px = 10.5pt base) */}
       <div

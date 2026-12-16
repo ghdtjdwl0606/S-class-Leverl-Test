@@ -11,13 +11,21 @@
   }
 }
 
+.print-only-sheet {
+  display: none;
+}
+
 @media print {
   @page {
     size: A4 portrait;
-    margin: 12mm;
+    margin: 0;
   }
 
+  html,
   body {
+    width: 210mm;
+    margin: 0 !important;
+    padding: 0 !important;
     background: #ffffff !important;
     color: #0f172a !important;
     -webkit-print-color-adjust: exact;
@@ -26,6 +34,10 @@
 
   .no-print {
     display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
   }
 
   .print-full {
@@ -45,5 +57,10 @@
   .print-break-before {
     break-before: page;
     page-break-before: always;
+  }
+
+  .print-break-after {
+    break-after: page;
+    page-break-after: always;
   }
 }
